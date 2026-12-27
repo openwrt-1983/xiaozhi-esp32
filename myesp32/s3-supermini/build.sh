@@ -110,6 +110,18 @@ if [[ "${1:-}" == "clean" ]]; then
     shift
 fi
 
+# ---- 同步板级 sdkconfig → 工程根（板级目录是唯一源）----
+# 板级 sdkconfig 已含：esp32s3 / S3_SUPERMINI / flash 4MB / AFE 唤醒词 / 中文 / USB 控制台。
+# 教训（12-27）：工程根 sdkconfig 曾被重配成 FLASHSIZE_16MB，镜像头声明 16MB，
+# 4MB 芯片启动即 assert 死循环。从此以板级副本为准，编译前同步。
+SKC_SRC="$SCRIPT_DIR/sdkconfig"
+if [[ -f "$SKC_SRC" ]]; then
+    if [[ ! -f "$PROJECT_DIR/sdkconfig" ]] || ! cmp -s "$SKC_SRC" "$PROJECT_DIR/sdkconfig"; then
+        cp "$SKC_SRC" "$PROJECT_DIR/sdkconfig"
+        info "同步: 板级 sdkconfig → 工程根（板级配置为准）"
+    fi
+fi
+
 # ---- S3 target 切换（主项目 sdkconfig 默认 C3；s3 板需切 esp32s3）----
 # 保留项目全部自定义配置（电台接口/WiFi 缓冲/socket 上限等），只改 target 相关行。
 TARGET_WANT="esp32s3"
@@ -562,6 +574,14 @@ else
     error "验证失败: S3SuperMiniBoard 未找到！板型没编进去"
     error "请检查 sdkconfig 板型注入是否生效"
     exit 1
+fi
+
+# ---- 构建成功：把 kconfig 归一化后的 sdkconfig 回写板级目录（保持唯一源）----
+# reconfigure/注入会让工程根 sdkconfig 重新排序归一化；不回写的话下次构建
+# 会因内容不一致再同步、再重配，快速路径永远不生效。回写后下次构建直连增量。
+if ! cmp -s "$PROJECT_DIR/sdkconfig" "$SCRIPT_DIR/sdkconfig"; then
+    cp "$PROJECT_DIR/sdkconfig" "$SCRIPT_DIR/sdkconfig"
+    info "已回写板级 sdkconfig（kconfig 归一化后）"
 fi
 
 # ---- 生成全量合并包（bootloader + partition + app + assets 一键烧录）----
