@@ -490,7 +490,7 @@ fi
 # 如果都对，源文件也没变（上面 cmp -s 已保证），直接 ninja 增量编译。
 NEED_RECONFIGURE=1
 if grep -q "^${BOARD_SYMBOL}=y$" sdkconfig 2>/dev/null \
-   && grep -q "^CONFIG_USE_ESP_WAKE_WORD=y$" sdkconfig 2>/dev/null \
+   && grep -q "^CONFIG_USE_AFE_WAKE_WORD=y$" sdkconfig 2>/dev/null \
    && grep -q "^CONFIG_LANGUAGE_ZH_CN=y$" sdkconfig 2>/dev/null \
    && grep -q "^CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y$" sdkconfig 2>/dev/null \
    && [[ -f "$PROJECT_DIR/build/CMakeCache.txt" ]]; then
@@ -514,6 +514,10 @@ if [[ "$NEED_RECONFIGURE" == "1" ]]; then
     fi
 
     # ---- 唤醒词注入夹在 reconfigure 与 build 之间 ----
+    # S3 必须用 AFE_WAKE_WORD（Kconfig 限制：ESP_WAKE_WORD 仅支持 C3/C5/C6/ESP32；
+    # S3+PSRAM 只认 AFE/CUSTOM。之前错注 ESP_WAKE_WORD，每次重配都被丢弃，
+    # 导致快速路径永远不生效、每次都全量重配（即组件清单刷屏 6-7 遍的根因），
+    # 且固件里唤醒词实际是关闭状态）
     sed -i '/^CONFIG_WAKE_WORD_DISABLED=y$/d' sdkconfig
     sed -i '/^# CONFIG_WAKE_WORD_DISABLED is not set$/d' sdkconfig
     sed -i '/^CONFIG_USE_AFE_WAKE_WORD=y$/d' sdkconfig
@@ -522,22 +526,22 @@ if [[ "$NEED_RECONFIGURE" == "1" ]]; then
     sed -i '/^# CONFIG_USE_ESP_WAKE_WORD is not set$/d' sdkconfig
     sed -i '/^CONFIG_USE_CUSTOM_WAKE_WORD=y$/d' sdkconfig
     sed -i '/^# CONFIG_USE_CUSTOM_WAKE_WORD is not set$/d' sdkconfig
-    echo "CONFIG_USE_ESP_WAKE_WORD=y" >> sdkconfig
-    info "唤醒词已注入: CONFIG_USE_ESP_WAKE_WORD=y"
+    echo "CONFIG_USE_AFE_WAKE_WORD=y" >> sdkconfig
+    info "唤醒词已注入: CONFIG_USE_AFE_WAKE_WORD=y"
 
     # ---- 语言/控制台最终校验 ----
-    if ! grep -q "^CONFIG_USE_ESP_WAKE_WORD=y$" sdkconfig; then
-        error "唤醒词配置在 reconfigure 后丢失（应为 ESP_WAKE_WORD）"
+    if ! grep -q "^CONFIG_USE_AFE_WAKE_WORD=y$" sdkconfig; then
+        error "唤醒词配置在 reconfigure 后丢失（应为 AFE_WAKE_WORD）"
         exit 1
     fi
     if ! grep -q "^CONFIG_LANGUAGE_ZH_CN=y$" sdkconfig || ! grep -q "^CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y$" sdkconfig; then
         error "语言/控制台配置在 reconfigure 后丢失（应为简体中文 + USB-Serial/JTAG）"
         exit 1
     fi
-    info "最终校验通过：唤醒词=开启（ESP_WAKE_WORD）/ 语言=简体中文 / 控制台=USB-Serial/JTAG"
+    info "最终校验通过：唤醒词=开启（AFE_WAKE_WORD）/ 语言=简体中文 / 控制台=USB-Serial/JTAG"
 else
     # 快速路径：配置已完整，只做轻量校验（不 reconfigure、不注入）
-    info "快速路径：板型=${BOARD_SYMBOL} / 唤醒词=ESP_WAKE_WORD / 语言=简体中文 / 控制台=USB-Serial/JTAG"
+    info "快速路径：板型=${BOARD_SYMBOL} / 唤醒词=AFE_WAKE_WORD / 语言=简体中文 / 控制台=USB-Serial/JTAG"
 fi
 
 
