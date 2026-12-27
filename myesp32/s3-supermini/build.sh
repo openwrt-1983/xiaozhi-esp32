@@ -253,6 +253,7 @@ for f in CMakeLists.txt Kconfig.projbuild idf_component.yml dependencies.lock \
          config.json scripts/gen_lang.py scripts/build_default_assets.py \
          assets/locales assets/common \
          boards/common/board.cc boards/aitver/myesp32/s3-supermini/s3_supermini_board.cc \
+         boards/aitver/myesp32/s3-supermini/config.h \
          wifi_config; do
     if [[ ! -e "$SCRIPT_DIR/$f" ]]; then
         error "独立项目缺少: $SCRIPT_DIR/$f（无法编译，请先补齐）"
