@@ -10,20 +10,17 @@ set -euo pipefail
 
 # ---- 路径配置（全部按脚本位置推导，移动硬盘挂载点变了也能用）----
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# s3-supermini 为独立扁平项目：CMakeLists.txt 在本项目根目录，PROJECT_DIR 即脚本所在目录；
-# 下方的板级目录模式（向上找 main/CMakeLists.txt）仅作历史兼容兜底。
+# 板级目录位于仓库根 myesp32/ 下，逐级向上查找工程根目录（找到 main/CMakeLists.txt 为止）。
+# 铁律：官方源码只读——板级目录只放修改过的文件，本脚本把板级文件同步到仓库根 main/
+# 对应位置后再编译（详见 myesp32/规矩/修改记录.md）。
 PROJECT_DIR="$SCRIPT_DIR"
-if [[ -f "$PROJECT_DIR/CMakeLists.txt" ]]; then
-    echo "[INFO] 检测到独立项目结构（CMakeLists.txt 在根目录）"
-elif [[ ! -f "$PROJECT_DIR/main/CMakeLists.txt" ]]; then
-    while [[ ! -f "$PROJECT_DIR/main/CMakeLists.txt" ]]; do
-        PROJECT_DIR="$(dirname "$PROJECT_DIR")"
-        if [[ "$PROJECT_DIR" == "/" ]]; then
-            echo "[ERROR] 未找到 xiaozhi-esp32-radio 工程根目录" >&2
-            exit 1
-        fi
-    done
-fi
+while [[ ! -f "$PROJECT_DIR/main/CMakeLists.txt" ]]; do
+    PROJECT_DIR="$(dirname "$PROJECT_DIR")"
+    if [[ "$PROJECT_DIR" == "/" ]]; then
+        echo "[ERROR] 未找到 xiaozhi-esp32-radio 工程根目录" >&2
+        exit 1
+    fi
+done
 # /mnt/sdb1/esp32 这一层（项目在 esp32/ym/xiaozhi-esp32-radio）
 # 向上搜索便携编译环境（env/ 目录），移动硬盘挂载点变了也能找到
 ROOT_DIR="$PROJECT_DIR"
@@ -235,7 +232,7 @@ if [[ -z "$FLASH_SIZE" ]]; then
     FLASH_SIZE="4MB"  # 默认
     warn "未能从 config.json 检测 flash 大小，默认 ${FLASH_SIZE}"
 fi
-info "flash 大小: ${FLASH_SIZE}"
+info "flash 大小: $FLASH_SIZE"
 
 # ---- 创建输出目录（4MB / 8MB / 16MB）----
 info "创建输出目录结构 ..."
@@ -245,26 +242,134 @@ done
 OUT_FW_DIR="$OUT_DIR/$FLASH_SIZE"
 info "固件输出目录: $OUT_FW_DIR"
 
-# ---- 独立项目完整性守卫（缺文件早失败，不编到一半才炸）----
-# s3-supermini 已是独立扁平项目：全部源码/scripts/assets/板级文件都在本项目根目录，
-# 不再向仓库根 main/ 同步任何文件（旧同步段已删除——扁平模式下 PROJECT_DIR=SCRIPT_DIR，
-# 同步目标会变成项目内部的 main/，每跑一次嵌套加深一层，曾产生 1.4MB 垃圾嵌套目录）。
-for f in CMakeLists.txt Kconfig.projbuild idf_component.yml dependencies.lock \
-         config.json scripts/gen_lang.py scripts/build_default_assets.py \
-         assets/locales assets/common \
-         boards/common/board.cc boards/aitver/myesp32/s3-supermini/s3_supermini_board.cc \
-         boards/aitver/myesp32/s3-supermini/config.h \
-         wifi_config; do
-    if [[ ! -e "$SCRIPT_DIR/$f" ]]; then
-        error "独立项目缺少: $SCRIPT_DIR/$f（无法编译，请先补齐）"
-        exit 1
+# ---- 同步修改文件到 main/（防官方源码覆盖丢失）----
+info "同步修改文件到 main/boards/aitver/myesp32/s3-supermini/ ..."
+# 遍历 myesp32/s3-supermini/ 下所有源码文件，cp 到 main/boards/aitver/myesp32/s3-supermini/
+# 官方 CMakeLists 用 boards/${BOARD_DIR}/ 引用板级源码，BOARD_DIR=aitver/myesp32/s3-supermini
+# 跳过非源码文件（build.sh/readme.md/work/wifi_config/CMakeLists.txt/分区表）
+find "$SCRIPT_DIR" -type f \( -name "*.cc" -o -name "*.h" -o -name "*.c" -o -name "*.txt" \) -print0 2>/dev/null | while IFS= read -r -d '' f; do
+    rel="${f#$SCRIPT_DIR/}"
+    case "$rel" in
+        build.sh|readme.md|4m-s3-supermini.csv) continue ;;
+        CMakeLists.txt) continue ;;
+        work/*) continue ;;
+        wifi_config/*) continue ;;
+        wiring.md) continue ;;
+    esac
+    dst="$PROJECT_DIR/main/boards/aitver/myesp32/s3-supermini/$rel"
+    mkdir -p "$(dirname "$dst")"
+    if [[ ! -f "$dst" ]] || ! cmp -s "$f" "$dst"; then
+        cp "$f" "$dst"
+        info "  同步: $rel"
     fi
 done
-info "独立项目完整性检查通过（源码/scripts/assets/板级文件/组件清单齐全）"
+info "修改文件同步完成"
+
+# ---- 同步 main 级音频组件（radio_player）到 main/audio/ ----
+# radio_player 是 main 级音频组件（旧 fork 自带，官方仓库没有），不在板级目录下。
+# application.cc 用 #include "radio_player.h" 引用，main/audio 在 include 路径里，
+# 所以必须同步到 main/audio/ 而不是板级 audio/ 子目录。
+info "同步 main 级音频组件到 main/audio/ ..."
+for f in audio/radio_player.h audio/radio_player.cc; do
+    src="$SCRIPT_DIR/$f"
+    dst="$PROJECT_DIR/main/audio/$(basename $f)"
+    if [[ -f "$src" ]]; then
+        if [[ ! -f "$dst" ]] || ! cmp -s "$src" "$dst"; then
+            cp "$src" "$dst"
+            info "  同步: $f → main/audio/$(basename $f)"
+        fi
+    fi
+done
+
+# ---- 同步 main 级文件（旧 fork 自定义 API）到 main/ 对应位置 ----
+# 旧 fork 在 main/audio、main/display、main/boards/common 里加了自定义 API
+# （TryReleaseCodecWhenIdle、KeepScreenAlive、SetModeText 等），官方仓库没有。
+# 板级 application.cc 依赖这些 API，必须同步到 main/ 对应位置。
+info "同步 main 级自定义文件到 main/ ..."
+MAIN_SYNC_LIST=(
+    "application.cc:main"
+    "application.h:main"
+    "main.cc:main"
+    "mcp_server.cc:main"
+    "ota.cc:main"
+    "settings.cc:main"
+    "settings.h:main"
+    "audio/audio_service.h:main/audio"
+    "audio/audio_service.cc:main/audio"
+    "audio/audio_codec.h:main/audio"
+    "audio/audio_codec.cc:main/audio"
+    "audio/codecs/es8311_audio_codec.h:main/audio/codecs"
+    "audio/codecs/es8311_audio_codec.cc:main/audio/codecs"
+    "audio/codecs/no_audio_codec.h:main/audio/codecs"
+    "audio/codecs/no_audio_codec.cc:main/audio/codecs"
+    "audio/wake_words/esp_wake_word.cc:main/audio/wake_words"
+    "audio/flac_player.h:main/audio"
+    "audio/flac_player.cc:main/audio"
+    "audio/m3u8_player.h:main/audio"
+    "audio/m3u8_player.cc:main/audio"
+    "audio/m4a_player.h:main/audio"
+    "audio/m4a_player.cc:main/audio"
+    "audio/mp3_player.h:main/audio"
+    "audio/mp3_player.cc:main/audio"
+    "audio/minimp3/minimp3.h:main/audio/minimp3"
+    "audio/minimp3/minimp3_impl.c:main/audio/minimp3"
+    "audio/minimp3/minimp3_radio.h:main/audio/minimp3"
+    "boards/common/board.h:main/boards/common"
+    "boards/common/power_save_timer.h:main/boards/common"
+    "boards/common/power_save_timer.cc:main/boards/common"
+    "display/display.h:main/display"
+    "display/oled_display.h:main/display"
+    "display/oled_display.cc:main/display"
+    "display/lvgl_display/lvgl_display.cc:main/display/lvgl_display"
+    "led/single_led.h:main/led"
+    "led/single_led.cc:main/led"
+    "single_led.h:main"
+    "single_led.cc:main"
+    "heap_trace.h:main"
+    "heap_trace.cc:main"
+    "protocols/protocol.h:main/protocols"
+    "protocols/websocket_protocol.cc:main/protocols"
+)
+for item in "${MAIN_SYNC_LIST[@]}"; do
+    rel="${item%%:*}"
+    dst_sub="${item#*:}"
+    src="$SCRIPT_DIR/$rel"
+    dst="$PROJECT_DIR/$dst_sub/$(basename $rel)"
+    if [[ -f "$src" ]]; then
+        if [[ ! -f "$dst" ]] || ! cmp -s "$src" "$dst"; then
+            mkdir -p "$(dirname "$dst")"
+            cp "$src" "$dst"
+            info "  同步: $rel → $dst_sub/"
+        fi
+    fi
+done
+
+# ---- 同步项目级文件到 main/（Kconfig.projbuild + CMakeLists.txt）----
+# 板级目录里的 Kconfig.projbuild 和 CMakeLists.main.txt 是 main/ 对应文件的副本，
+# 含 S3_SUPERMINI 板型注册；编译前同步回 main/，否则 Kconfig 不认板型、CMakeLists 没分支。
+info "同步项目级文件到 main/ ..."
+# Kconfig.projbuild: s3_supermini/Kconfig.projbuild → main/Kconfig.projbuild
+KC_SRC="$SCRIPT_DIR/Kconfig.projbuild"
+KC_DST="$PROJECT_DIR/main/Kconfig.projbuild"
+if [[ -f "$KC_SRC" ]]; then
+    if [[ ! -f "$KC_DST" ]] || ! cmp -s "$KC_SRC" "$KC_DST"; then
+        cp "$KC_SRC" "$KC_DST"
+        info "  同步: Kconfig.projbuild → main/Kconfig.projbuild"
+    fi
+fi
+# CMakeLists.main.txt: s3_supermini/CMakeLists.main.txt → main/CMakeLists.txt
+CL_SRC="$SCRIPT_DIR/CMakeLists.main.txt"
+CL_DST="$PROJECT_DIR/main/CMakeLists.txt"
+if [[ -f "$CL_SRC" ]]; then
+    if [[ ! -f "$CL_DST" ]] || ! cmp -s "$CL_SRC" "$CL_DST"; then
+        cp "$CL_SRC" "$CL_DST"
+        info "  同步: CMakeLists.main.txt → main/CMakeLists.txt"
+    fi
+fi
 
 # ---- 预 reconfigure：下载 managed_components 依赖（首次编译时目录不存在）----
-# 独立项目自带 Kconfig.projbuild（含 S3_SUPERMINI 板型注册）和根目录 CMakeLists.txt，
-# reconfigure 不会因板型不认而失败；组件依赖从项目根 idf_component.yml 拉取。
+# 必须在项目文件同步之后：此时 main/ 里已有含 S3_SUPERMINI 的 Kconfig.projbuild
+# 和 CMakeLists.txt，reconfigure 不会因板型不认而失败。
 if [[ ! -d "$PROJECT_DIR/managed_components/78__esp-wifi-connect" ]]; then
     info "managed_components 不存在，先 reconfigure 下载依赖 ..."
     idf.py reconfigure 2>&1 | tail -5 || true
